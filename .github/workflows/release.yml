@@ -98,3 +98,80 @@ jobs:
 
       - name: Cache do Gradle e das dependências
         uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            /tmp/gradle-8.11.1
+          key: gradle-${{ runner.os }}-${{ hashFiles('**/*.gradle*', '**/libs.versions.toml') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
+      - name: Instalar Gradle
+        run: |
+          if [ ! -x /tmp/gradle-8.11.1/bin/gradle ]; then
+            curl -fsSL https://services.gradle.org/distributions/gradle-8.11.1-bin.zip -o /tmp/gradle.zip
+            unzip -q /tmp/gradle.zip -d /tmp
+          fi
+
+      - name: Gerar APK assinado
+        run: |
+          /tmp/gradle-8.11.1/bin/gradle assembleRelease --no-daemon \
+            -PVERSION_NAME="$VERSION_NAME" \
+            -PVERSION_CODE="$VERSION_CODE" \
+            -PSUPABASE_URL="$SUPABASE_URL" \
+            -PSUPABASE_PUBLISHABLE_KEY="${{ secrets.SUPABASE_PUBLISHABLE_KEY }}" \
+            -Pandroid.injected.signing.store.file="$ANDROID_KEYSTORE_PATH" \
+            -Pandroid.injected.signing.store.password="$ANDROID_KEYSTORE_PASSWORD" \
+            -Pandroid.injected.signing.key.alias="$ANDROID_KEY_ALIAS" \
+            -Pandroid.injected.signing.key.password="$ANDROID_KEY_PASSWORD"
+
+      - name: Publicar APK e versão no Supabase
+        id: publish
+        run: |
+          BASE_URL="${SUPABASE_URL%/}"
+          BASE_URL="${BASE_URL%/rest/v1}"
+          BASE_URL="${BASE_URL%/auth/v1}"
+          APK_NAME="kdely-garcom-${VERSION_NAME}.apk"
+          APK_PATH="app/build/outputs/apk/release/app-release.apk"
+          OBJECT_PATH="kdely-garcom/${APK_NAME}"
+
+          curl --fail-with-body --request POST "$BASE_URL/storage/v1/object/app-releases/$OBJECT_PATH" \
+            --header "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+            --header "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+            --header "Content-Type: application/vnd.android.package-archive" \
+            --data-binary "@$APK_PATH"
+
+          APK_URL="$BASE_URL/storage/v1/object/public/app-releases/$OBJECT_PATH"
+          PUBLISHED_AT="$(date --utc +%Y-%m-%dT%H:%M:%SZ)"
+
+          jq -n \
+            --arg app_id "kdely-garcom" \
+            --arg version_name "$VERSION_NAME" \
+            --arg apk_url "$APK_URL" \
+            --arg notes "$RELEASE_NOTES" \
+            --arg published_at "$PUBLISHED_AT" \
+            --argjson version_code "$VERSION_CODE" \
+            '{app_id:$app_id, version_code:$version_code, version_name:$version_name, apk_url:$apk_url, notes:$notes, mandatory:false, published_at:$published_at}' \
+            | curl --fail-with-body --request POST "$BASE_URL/rest/v1/application_releases?on_conflict=app_id" \
+              --header "apikey: $SUPABASE_SERVICE_ROLE_KEY" \
+              --header "Authorization: Bearer $SUPABASE_SERVICE_ROLE_KEY" \
+              --header "Content-Type: application/json" \
+              --header "Prefer: resolution=merge-duplicates" \
+              --data-binary @-
+
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "tag_name=garcom-v$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "release_name=Kdely Garçom v$VERSION_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Criar release no GitHub
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.publish.outputs.tag_name }}
+          name: ${{ steps.publish.outputs.release_name }}
+          body: ${{ env.RELEASE_NOTES }}
+          files: ${{ steps.publish.outputs.apk_path }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kdely-garcom-${{ env.VERSION_NAME }}
+          path: ${{ steps.publish.outputs.apk_path }}
