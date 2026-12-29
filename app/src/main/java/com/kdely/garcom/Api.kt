@@ -328,11 +328,16 @@ class Api(private val ctx: Context) {
     }
 
     fun openOrders(restaurantId: String): List<OpenOrder> {
-        val select = "id,table_id,created_at,opened_by,order_items(quantity,unit_price),profiles:opened_by(full_name,email)"
+        // opened_by é uuid SEM foreign key (schema real), então o PostgREST
+        // não aceita embed profiles:opened_by — era o erro "Could not find a
+        // relationship between 'orders' and 'opened_by'" que zerava as mesas.
+        // Busca os pedidos sem embed e resolve o nome do garçom à parte.
+        val select = "id,table_id,created_at,opened_by,order_items(quantity,unit_price)"
         val arr = get(
             "/rest/v1/orders?select=${enc(select)}&restaurant_id=eq.${enc(restaurantId)}" +
                 "&status=eq.aberto&archived_at=is.null"
         )
+        val waiterNames = waiterNames(arr)
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
             val items = o.optJSONArray("order_items") ?: JSONArray()
@@ -343,9 +348,7 @@ class Api(private val ctx: Context) {
                 count += it2.optInt("quantity")
                 total += it2.optDouble("unit_price") * it2.optInt("quantity")
             }
-            val waiter = o.optJSONObject("profiles")?.let { p ->
-                p.optString("full_name").ifBlank { p.optString("email") }
-            }
+            val waiter = waiterNames[o.optString("opened_by")]
             OpenOrder(
                 id = o.getString("id"),
                 tableId = o.optString("table_id").takeIf { v -> v.isNotBlank() && v != "null" },
@@ -355,6 +358,26 @@ class Api(private val ctx: Context) {
                 waiter = waiter,
                 openedBy = o.optString("opened_by").takeIf { v -> v.isNotBlank() && v != "null" },
             )
+        }
+    }
+
+
+    private fun waiterNames(orders: JSONArray): Map<String, String> {
+        val ids = (0 until orders.length())
+            .map { orders.getJSONObject(it).optString("opened_by") }
+            .filter { it.isNotBlank() && it != "null" }
+            .distinct()
+        if (ids.isEmpty()) return emptyMap()
+        return try {
+            val arr = get(
+                "/rest/v1/profiles?select=id,full_name,email&id=in.(${ids.joinToString(",")})"
+            )
+            (0 until arr.length()).associate {
+                val p = arr.getJSONObject(it)
+                p.getString("id") to p.optString("full_name").ifBlank { p.optString("email") }
+            }
+        } catch (e: Exception) {
+            emptyMap()
         }
     }
 
