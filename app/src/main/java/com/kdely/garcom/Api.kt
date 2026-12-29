@@ -1,6 +1,7 @@
 package com.kdely.garcom
 
 import android.content.Context
+import android.net.Uri
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -11,6 +12,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.KeyStore
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -64,6 +67,7 @@ data class Product(
     val stock: Int,
     val allowsHalf: Boolean,
     val sizes: List<PizzaSize>,
+    val imageUrl: String? = null,
 ) {
     val minPrice: Double get() = if (sizes.isEmpty()) price else sizes.minOf { it.price }
     fun priceAtSize(label: String?): Double =
@@ -259,6 +263,7 @@ class Api(private val ctx: Context) {
         return profile()
     }
 
+    @Synchronized
     fun refresh(): Boolean {
         val s = session ?: return false
         return try {
@@ -381,58 +386,140 @@ class Api(private val ctx: Context) {
         }
     }
 
-    // Chamando/Conta do QR da mesa: a tabela table_calls ainda não existe no
-    // backend (plano em docs/chamando-conta.md). Se existir, o app usa; se o
-    // servidor responder erro, o recurso fica desligado sem quebrar nada.
-    fun tableCalls(restaurantId: String): List<TableCall>? = try {
-        val arr = get(
-            "/rest/v1/table_calls?select=id,table_id,type,created_at" +
-                "&restaurant_id=eq.${enc(restaurantId)}&status=eq.aberto&order=created_at.asc"
-        )
-        (0 until arr.length()).map {
+    // Chamando/Conta do QR da mesa: se a tabela table_calls existir no
+    // backend (plano em docs/chamando-conta.md), o app usa; se o servidor
+    // responder erro (tabela ausente/RLS), o recurso fica desligado sem
+    // quebrar nada. Aceita variações de status/tipo para não depender de
+    // um único texto ('aberto'/'aberta'/'pendente', 'conta' no tipo).
+    fun tableCalls(restaurantId: String): List<TableCall>? {
+        fun parse(arr: JSONArray): List<TableCall> = (0 until arr.length()).mapNotNull {
             val o = arr.getJSONObject(it)
-            TableCall(o.getString("id"), o.getString("table_id"), o.optString("type"), o.optString("created_at"))
+            val status = o.optString("status").lowercase()
+            if (status in listOf("atendido", "atendida", "fechado", "fechada", "resolvido", "cancelado")) {
+                return@mapNotNull null
+            }
+            val type = if (o.optString("type").contains("conta", ignoreCase = true)) "conta" else "chamando"
+            TableCall(o.getString("id"), o.getString("table_id"), type, o.optString("created_at"))
         }
-    } catch (e: Exception) {
-        null
+        val basePath = "/rest/v1/table_calls?restaurant_id=eq.${enc(restaurantId)}&order=created_at.asc"
+        return try {
+            parse(get("$basePath&select=id,table_id,type,status,created_at"))
+        } catch (e: Exception) {
+            try {
+                // Backend sem coluna status: busca sem ela (tudo que existe
+                // é chamada aberta; o Atendido apaga via PATCH de status
+                // pode não existir, então o ack tem fallback próprio).
+                parse(get("$basePath&select=id,table_id,type,created_at"))
+            } catch (e2: Exception) {
+                null
+            }
+        }
     }
 
     fun ackTableCall(callId: String) {
-        write(
-            "PATCH", "/rest/v1/table_calls?id=eq.${enc(callId)}",
-            JSONObject().put("status", "atendido"), prefer = "return=minimal",
-        )
+        try {
+            write(
+                "PATCH", "/rest/v1/table_calls?id=eq.${enc(callId)}",
+                JSONObject().put("status", "atendido")
+                    .put("attended_at", java.time.Instant.now().toString())
+                    .put("attended_by", session?.userId),
+                prefer = "return=minimal",
+            )
+        } catch (e: Exception) {
+            // Colunas attended_* podem não existir: tenta só o status.
+            write(
+                "PATCH", "/rest/v1/table_calls?id=eq.${enc(callId)}",
+                JSONObject().put("status", "atendido"), prefer = "return=minimal",
+            )
+        }
     }
 
     // ---- Cardápio com cache em disco (abre rápido, atualiza atrás) ----
 
-    private fun menuCacheFile(restaurantId: String) = File(ctx.cacheDir, "menu-$restaurantId.json")
+    // filesDir (persistente), não cacheDir: o Android pode limpar o cache
+    // e aí o cardápio voltava a demorar na primeira abertura da mesa.
+    private fun menuCacheFile(restaurantId: String) = File(ctx.filesDir, "menu-$restaurantId.json")
+    private fun legacyMenuCacheFile(restaurantId: String) = File(ctx.cacheDir, "menu-$restaurantId.json")
 
     fun cachedMenu(restaurantId: String): MenuData? = try {
-        val f = menuCacheFile(restaurantId)
-        if (!f.exists()) null else parseMenu(JSONObject(f.readText()))
+        val f = menuCacheFile(restaurantId).takeIf { it.exists() }
+            ?: legacyMenuCacheFile(restaurantId).takeIf { it.exists() }
+        if (f == null) null else parseMenu(JSONObject(f.readText()))
     } catch (e: Exception) {
         null
     }
 
     fun fetchMenu(restaurantId: String): MenuData {
-        val products = get(
-            "/rest/v1/products?select=*&restaurant_id=eq.${enc(restaurantId)}&active=eq.true" +
-                "&or=(track_stock.eq.false,stock.gt.0)&order=sort_order.asc,created_at.asc"
-        )
-        val categories = get(
-            "/rest/v1/categories?select=id,name&restaurant_id=eq.${enc(restaurantId)}&order=sort_order.asc,created_at.asc"
-        )
-        val groups = get(
-            "/rest/v1/addon_groups?select=id,name,min_select,max_select&restaurant_id=eq.${enc(restaurantId)}&order=sort_order.asc,created_at.asc"
-        )
-        val addons = get("/rest/v1/addons?select=id,group_id,name,price&active=eq.true&order=sort_order.asc,created_at.asc")
-        val links = get("/rest/v1/product_addon_groups?select=product_id,group_id")
-        val raw = JSONObject()
-            .put("products", products).put("categories", categories)
-            .put("groups", groups).put("addons", addons).put("links", links)
-        try { menuCacheFile(restaurantId).writeText(raw.toString()) } catch (e: Exception) { }
-        return parseMenu(raw)
+        // As 5 consultas em paralelo (antes eram em sequência e somavam a
+        // latência de todas). O cache em disco já foi mostrado na tela;
+        // isto é o "revalidate" do stale-while-revalidate.
+        val pool = Executors.newFixedThreadPool(5)
+        try {
+            fun async(path: String) = pool.submit(Callable { get(path) })
+            val productsF = async(
+                "/rest/v1/products?select=*&restaurant_id=eq.${enc(restaurantId)}&active=eq.true" +
+                    "&or=(track_stock.eq.false,stock.gt.0)&order=sort_order.asc,created_at.asc"
+            )
+            val categoriesF = async(
+                "/rest/v1/categories?select=id,name&restaurant_id=eq.${enc(restaurantId)}&order=sort_order.asc,created_at.asc"
+            )
+            val groupsF = async(
+                "/rest/v1/addon_groups?select=id,name,min_select,max_select&restaurant_id=eq.${enc(restaurantId)}&order=sort_order.asc,created_at.asc"
+            )
+            val addonsF = async("/rest/v1/addons?select=id,group_id,name,price&active=eq.true&order=sort_order.asc,created_at.asc")
+            val linksF = async("/rest/v1/product_addon_groups?select=product_id,group_id")
+            val raw = JSONObject()
+                .put("products", productsF.get()).put("categories", categoriesF.get())
+                .put("groups", groupsF.get()).put("addons", addonsF.get()).put("links", linksF.get())
+            try {
+                val target = menuCacheFile(restaurantId)
+                val tmp = File(ctx.filesDir, target.name + ".tmp")
+                tmp.writeText(raw.toString())
+                if (!tmp.renameTo(target)) {
+                    target.writeText(raw.toString()); tmp.delete()
+                }
+            } catch (e: Exception) { }
+            return parseMenu(raw)
+        } catch (e: java.util.concurrent.ExecutionException) {
+            throw (e.cause as? Exception) ?: e
+        } finally {
+            pool.shutdown()
+        }
+    }
+
+    // Foto do produto: mesmo tratamento da web (transformStoredImageUrl).
+    // A image_url gravada pode ser URL assinada expirada ou de
+    // transformação; extrai bucket+path e reconstrói a URL pública do
+    // arquivo original, que é a que carrega no plano Free do Supabase.
+    private fun normalizeImageUrl(raw: String?): String? {
+        val value = raw?.trim().orEmpty()
+        if (value.isBlank() || value == "null") return null
+        val storage = Regex(
+            """/storage/v1/(?:object/(?:public|sign|authenticated)|render/image/(?:public|sign|authenticated))/([^/?#]+)/([^?#]+)""",
+            RegexOption.IGNORE_CASE,
+        ).find(value)
+        val relative = Regex(
+            """^(product-images|restaurant-logos|restaurant-assets)/(.+)$""",
+            RegexOption.IGNORE_CASE,
+        ).find(value.trimStart('/'))
+        val bucket: String
+        val path: String
+        when {
+            storage != null -> {
+                bucket = storage.groupValues[1]
+                path = storage.groupValues[2]
+            }
+            relative != null -> {
+                bucket = relative.groupValues[1]
+                path = relative.groupValues[2].split("?", "#")[0]
+            }
+            value.startsWith("http://") || value.startsWith("https://") -> return value
+            else -> return null
+        }
+        val encodedPath = path.split('/').joinToString("/") { segment ->
+            Uri.encode(Uri.decode(segment))
+        }
+        return "$base/storage/v1/object/public/$bucket/$encodedPath"
     }
 
     private fun parseMenu(raw: JSONObject): MenuData {
@@ -455,6 +542,7 @@ class Api(private val ctx: Context) {
                 stock = o.optInt("stock"),
                 allowsHalf = o.optBoolean("allows_half_half") || o.optBoolean("allow_half"),
                 sizes = sizes,
+                imageUrl = normalizeImageUrl(o.optString("image_url")),
             )
         }
         val catsArr = raw.optJSONArray("categories") ?: JSONArray()

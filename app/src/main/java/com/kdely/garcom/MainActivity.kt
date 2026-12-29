@@ -15,6 +15,7 @@ import android.os.Vibrator
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -40,8 +41,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -328,6 +331,8 @@ private fun HomeScreen(
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedTable by remember { mutableStateOf<TableInfo?>(null) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    var tableFilter by remember { mutableStateOf(TableFilter.TODAS) }
     var knownCallIds by remember { mutableStateOf<Set<String>?>(null) }
     var knownOrderIds by remember { mutableStateOf<Set<String>?>(null) }
 
@@ -414,6 +419,22 @@ private fun HomeScreen(
         }
     }
 
+    // Fotos dos produtos em segundo plano: quando o garçom abrir a mesa,
+    // a lista já vem com foto (cache em disco), sem esperar download.
+    LaunchedEffect(menu) {
+        val urls = menu?.products?.mapNotNull { it.imageUrl } ?: return@LaunchedEffect
+        if (urls.isNotEmpty()) {
+            withContext(Dispatchers.IO) { ProductImageCache.prefetch(ctx, urls) }
+        }
+    }
+
+    LaunchedEffect(notice) {
+        if (notice != null) {
+            delay(4000)
+            notice = null
+        }
+    }
+
     val orderByTable = orders.filter { it.tableId != null }.associateBy { it.tableId!! }
     val callByTable = calls.groupBy { it.tableId }
 
@@ -427,6 +448,17 @@ private fun HomeScreen(
             onMenuLoaded = { menu = it },
             onBack = { selectedTable = null; scope.launch { refresh() } },
             onChanged = { scope.launch { refresh() } },
+            onSentToKitchen = {
+                // Enviou para a cozinha: volta direto para as Mesas.
+                notice = "Enviado para a Mesa ${selectedTable!!.number} ✓"
+                selectedTable = null
+                tab = Tab.MESAS
+                scope.launch { refresh() }
+            },
+            onCallsAcked = { ids ->
+                calls = calls.filter { it.id !in ids }
+                scope.launch { refresh() }
+            },
         )
         return
     }
@@ -458,7 +490,20 @@ private fun HomeScreen(
         },
     ) { padding ->
         Column(Modifier.fillMaxSize().padding(padding)) {
-            Header(pal, profile, calls.size)
+            Header(pal, profile, calls.size) {
+                tab = Tab.MESAS
+                tableFilter = when {
+                    calls.any { it.type != "conta" } -> TableFilter.CHAMANDO
+                    calls.isNotEmpty() -> TableFilter.CONTA
+                    else -> TableFilter.TODAS
+                }
+            }
+            if (notice != null) {
+                Text(
+                    notice!!, color = Green, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
             if (error != null) {
                 Text(
                     error!!, color = Red, fontSize = 14.sp,
@@ -468,6 +513,7 @@ private fun HomeScreen(
             when (tab) {
                 Tab.MESAS -> TablesTab(
                     pal, profile, tables, orderByTable, callByTable, callsSupported, loading,
+                    filter = tableFilter, onFilter = { tableFilter = it },
                 ) { selectedTable = it }
                 Tab.PEDIDOS -> OrdersTab(pal, tables, orders) { ord ->
                     tables.firstOrNull { it.id == ord.tableId }?.let { selectedTable = it }
@@ -484,38 +530,43 @@ private fun HomeScreen(
 }
 
 @Composable
-private fun Header(pal: Palette, profile: Profile, callCount: Int) {
+private fun Header(pal: Palette, profile: Profile, callCount: Int, onBell: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(40.dp).clip(RoundedCornerShape(12.dp))
+            Modifier.size(32.dp).clip(RoundedCornerShape(10.dp))
                 .background(Brush.linearGradient(listOf(Red, Color(0xFF9F1239)))),
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Filled.RoomService, null, tint = Color.White, modifier = Modifier.size(22.dp)) }
-        Spacer(Modifier.width(10.dp))
+        ) { Icon(Icons.Filled.RoomService, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
+        Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
-            Text("Kdely Garçom", color = pal.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+            Text(
+                "Kdely Garçom", color = pal.text, fontWeight = FontWeight.Bold,
+                fontSize = 15.sp, maxLines = 1,
+            )
             Text(
                 profile.restaurantName.ifBlank { "Restaurante" },
-                color = pal.muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
         }
         Row(
             Modifier.clip(RoundedCornerShape(50)).border(1.dp, Green.copy(alpha = 0.5f), RoundedCornerShape(50))
-                .padding(horizontal = 10.dp, vertical = 5.dp),
+                .padding(horizontal = 8.dp, vertical = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(Modifier.size(8.dp).clip(CircleShape).background(Green))
-            Spacer(Modifier.width(6.dp))
-            Text("Online", color = Green, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+            Box(Modifier.size(7.dp).clip(CircleShape).background(Green))
+            Spacer(Modifier.width(5.dp))
+            Text("Online", color = Green, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         }
-        Spacer(Modifier.width(10.dp))
-        BadgedBox(badge = {
-            if (callCount > 0) Badge(containerColor = Amber) { Text("$callCount", color = Color.Black) }
-        }) {
-            Icon(Icons.Filled.Notifications, "Chamadas", tint = pal.text)
+        Spacer(Modifier.width(6.dp))
+        IconButton(onClick = onBell, modifier = Modifier.size(40.dp)) {
+            BadgedBox(badge = {
+                if (callCount > 0) Badge(containerColor = Amber) { Text("$callCount", color = Color.Black) }
+            }) {
+                Icon(Icons.Filled.Notifications, "Chamadas", tint = pal.text)
+            }
         }
     }
 }
@@ -529,9 +580,10 @@ private fun TablesTab(
     callByTable: Map<String, List<TableCall>>,
     callsSupported: Boolean,
     loading: Boolean,
+    filter: TableFilter,
+    onFilter: (TableFilter) -> Unit,
     onTable: (TableInfo) -> Unit,
 ) {
-    var filter by remember { mutableStateOf(TableFilter.TODAS) }
     var query by remember { mutableStateOf("") }
     val livres = tables.count { it.status != "ocupada" && orderByTable[it.id] == null }
     val ocupadas = tables.size - livres
@@ -555,24 +607,26 @@ private fun TablesTab(
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Text(
-                SimpleDateFormat("EEEE, d 'de' MMMM", Locale("pt", "BR")).format(Date())
-                    .replaceFirstChar { it.uppercase() },
-                color = pal.muted, fontSize = 13.sp,
-            )
-            Text(
-                "Olá, ${profile.fullName.substringBefore(" ")} 👋",
-                color = pal.text, fontSize = 26.sp, fontWeight = FontWeight.Bold,
-            )
-            Text("Selecione uma mesa para atender.", color = pal.muted, fontSize = 14.sp)
-            Spacer(Modifier.height(14.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "Olá, ${profile.fullName.substringBefore(" ")} 👋",
+                    color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    SimpleDateFormat("EEE, d MMM", Locale("pt", "BR")).format(Date())
+                        .replaceFirstChar { it.uppercase() },
+                    color = pal.muted, fontSize = 12.sp,
+                )
+            }
+            Spacer(Modifier.height(8.dp))
             // Estatísticas uma vez só (sem repetir livres/ocupadas nos filtros).
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatCard(pal, Modifier.weight(1f), Green, "$livres", "Livres")
-                StatCard(pal, Modifier.weight(1f), Red, "$ocupadas", "Ocupadas")
+                StatCard(pal, Modifier.weight(1f), Green, "$livres", "Livres") { onFilter(TableFilter.LIVRES) }
+                StatCard(pal, Modifier.weight(1f), Red, "$ocupadas", "Ocupadas") { onFilter(TableFilter.OCUPADAS) }
                 if (callsSupported) {
-                    StatCard(pal, Modifier.weight(1f), Amber, "$chamando", "Chamando")
-                    StatCard(pal, Modifier.weight(1f), Blue, "$conta", "Conta")
+                    StatCard(pal, Modifier.weight(1f), Amber, "$chamando", "Chamando") { onFilter(TableFilter.CHAMANDO) }
+                    StatCard(pal, Modifier.weight(1f), Blue, "$conta", "Conta") { onFilter(TableFilter.CONTA) }
                 } else {
                     StatCard(
                         pal, Modifier.weight(1f), Amber,
@@ -580,7 +634,7 @@ private fun TablesTab(
                     )
                 }
             }
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val filters = if (callsSupported) TableFilter.values().toList()
                 else listOf(TableFilter.TODAS, TableFilter.LIVRES, TableFilter.OCUPADAS)
@@ -597,8 +651,8 @@ private fun TablesTab(
                         Modifier.clip(RoundedCornerShape(50))
                             .background(if (selected) Red else pal.card)
                             .border(1.dp, if (selected) Red else pal.border, RoundedCornerShape(50))
-                            .clickable { filter = f }
-                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                            .clickable { onFilter(f) }
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         if (f != TableFilter.TODAS) {
@@ -612,7 +666,7 @@ private fun TablesTab(
                     }
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = query, onValueChange = { query = it }, singleLine = true,
                 placeholder = { Text("Buscar mesa…") },
@@ -620,7 +674,7 @@ private fun TablesTab(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(8.dp))
         }
         if (loading && tables.isEmpty()) {
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -653,17 +707,21 @@ private fun TablesTab(
 }
 
 @Composable
-private fun StatCard(pal: Palette, modifier: Modifier, color: Color, value: String, label: String) {
+private fun StatCard(
+    pal: Palette, modifier: Modifier, color: Color, value: String, label: String,
+    onClick: (() -> Unit)? = null,
+) {
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(containerColor = pal.card),
-        modifier = modifier.border(1.dp, pal.border, RoundedCornerShape(16.dp)),
+        modifier = modifier.border(1.dp, pal.border, RoundedCornerShape(16.dp))
+            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
     ) {
-        Column(Modifier.padding(12.dp)) {
+        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(8.dp).clip(CircleShape).background(color))
                 Spacer(Modifier.width(6.dp))
-                Text(value, color = pal.text, fontSize = 19.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                Text(value, color = pal.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
             Text(label, color = pal.muted, fontSize = 12.sp)
         }
@@ -848,6 +906,40 @@ private fun MenuTab(pal: Palette, menu: MenuData?, onRefresh: () -> Unit) {
 }
 
 @Composable
+private fun ProductThumb(product: Product) {
+    val ctx = LocalContext.current
+    val url = product.imageUrl
+    // Letra enquanto carrega / se não tiver foto / se a foto falhar.
+    var bitmap by remember(url) {
+        mutableStateOf(url?.let { ProductImageCache.cached(ctx, it) })
+    }
+    LaunchedEffect(url) {
+        if (url != null && bitmap == null) {
+            bitmap = withContext(Dispatchers.IO) { ProductImageCache.load(ctx, url) }
+        }
+    }
+    Box(
+        Modifier.size(52.dp).clip(RoundedCornerShape(14.dp)).background(Red.copy(alpha = 0.12f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bmp = bitmap
+        if (bmp != null) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = product.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                product.name.take(1).uppercase(), color = Red,
+                fontWeight = FontWeight.Bold, fontSize = 19.sp,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ProductRow(
     pal: Palette,
     product: Product,
@@ -861,15 +953,7 @@ private fun ProductRow(
         modifier = Modifier.fillMaxWidth().border(1.dp, pal.border, RoundedCornerShape(16.dp)),
     ) {
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier.size(48.dp).clip(RoundedCornerShape(14.dp)).background(Red.copy(alpha = 0.12f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    product.name.take(1).uppercase(), color = Red,
-                    fontWeight = FontWeight.Bold, fontSize = 19.sp,
-                )
-            }
+            ProductThumb(product)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(product.name, color = pal.text, fontWeight = FontWeight.SemiBold, maxLines = 2)
@@ -1052,6 +1136,8 @@ private fun TableDetailScreen(
     onMenuLoaded: (MenuData) -> Unit,
     onBack: () -> Unit,
     onChanged: () -> Unit,
+    onSentToKitchen: () -> Unit,
+    onCallsAcked: (Set<String>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     var tab by remember { mutableStateOf(0) }
@@ -1103,26 +1189,34 @@ private fun TableDetailScreen(
         containerColor = pal.bg,
         topBar = {
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 10.dp),
+                Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                IconButton(onClick = onBack) {
+                IconButton(onClick = onBack, modifier = Modifier.size(42.dp)) {
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar", tint = pal.text)
                 }
-                Column(Modifier.weight(1f)) {
-                    Text("Mesa ${table.number}", color = pal.text, fontSize = 21.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        when {
-                            calls.any { it.type == "conta" } -> "Pediu a conta"
-                            calls.isNotEmpty() -> "Chamando o garçom"
-                            order != null -> "Ocupada • ${elapsedLabel(order.createdAt)}"
-                            else -> "Livre"
-                        },
-                        color = pal.muted, fontSize = 13.sp,
-                    )
-                }
+                Text(
+                    "Mesa ${table.number}", color = pal.text,
+                    fontSize = 18.sp, fontWeight = FontWeight.Bold, maxLines = 1,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    when {
+                        calls.any { it.type == "conta" } -> "• Pediu a conta"
+                        calls.isNotEmpty() -> "• Chamando o garçom"
+                        order != null -> "• Ocupada • ${elapsedLabel(order.createdAt)}"
+                        else -> "• Livre"
+                    },
+                    color = when {
+                        calls.any { it.type == "conta" } -> Blue
+                        calls.isNotEmpty() -> Amber
+                        else -> pal.muted
+                    },
+                    fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
                 if (order != null) {
-                    Text(money(order.total), color = pal.text, fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    Text(money(order.total), color = pal.text, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     Spacer(Modifier.width(12.dp))
                 }
             }
@@ -1205,8 +1299,9 @@ private fun TableDetailScreen(
                                         try {
                                             withContext(Dispatchers.IO) { api.sendToKitchen(profile, table, cart) }
                                             cart = emptyList()
-                                            message = "Enviado para a Mesa ${table.number}"; isError = false
-                                            loadBill(); onChanged()
+                                            // Sucesso: volta para a tela de Mesas
+                                            // (o aviso aparece lá). Erro fica aqui.
+                                            onSentToKitchen()
                                         } catch (e: Exception) {
                                             message = e.message; isError = true
                                         } finally {
@@ -1241,7 +1336,7 @@ private fun TableDetailScreen(
                     ),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
-                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Notifications, null, tint = Amber)
                         Spacer(Modifier.width(10.dp))
                         Text(
@@ -1250,10 +1345,12 @@ private fun TableDetailScreen(
                             color = pal.text, modifier = Modifier.weight(1f), fontSize = 14.sp,
                         )
                         TextButton(onClick = {
+                            val ids = calls.map { it.id }.toSet()
                             scope.launch {
                                 try {
                                     withContext(Dispatchers.IO) { calls.forEach { api.ackTableCall(it.id) } }
-                                    onChanged()
+                                    // Some da tela na hora, sem esperar o refresh.
+                                    onCallsAcked(ids)
                                 } catch (e: Exception) {
                                     message = e.message; isError = true
                                 }
