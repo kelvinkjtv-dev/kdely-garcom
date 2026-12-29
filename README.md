@@ -9,16 +9,16 @@ Kdely Entregador, ligado no mesmo Supabase do Kdely.
   (mesmo da web: `usuario` vira `usuario@kdely.local`), sessão cifrada
   no Keystore e renovação automática.
 - **Mesas** no visual do conceito aprovado (grafite, vermelho, verde
-  livre, âmbar chamando, azul conta), estatísticas e filtros uma vez só,
+  livre, âmbar chamando, azul conta), estatísticas clicáveis como filtro, uma vez só,
   busca por número e atualização a cada 5 segundos.
 - **Mesa**: Adicionar (categorias, busca, estoque, tamanhos de pizza,
   meio a meio, adicionais, quantidade e observação), staging "A enviar"
   e **Enviar para cozinha** replicando o `placeWaiterOrder` da web;
   **Conta** com subtotal, taxa de serviço de 10% e total, remover item;
   **Dividir** entre pessoas; **Transferir** para mesa livre.
-- **Pedidos** em aberto, **Cardápio** com cache em disco (abre rápido e
-  atualiza atrás) e **Conta** com tema Sistema/Claro/Escuro, alerta
-  sonoro e sair.
+- **Pedidos** em aberto e **Conta** com tema Sistema/Claro/Escuro,
+  alerta sonoro e sair. Sem aba Cardápio: tocar numa mesa já abre o
+  cardápio dela (com cache em disco, abre rápido e atualiza atrás).
 - **Alerta sonoro** com notificação e vibração para pedido novo e para
   chamada da mesa (quando o backend de chamadas existir, ver abaixo).
 
