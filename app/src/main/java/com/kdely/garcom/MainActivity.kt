@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -121,7 +120,6 @@ class MainActivity : ComponentActivity() {
 private enum class Tab(val label: String, val icon: ImageVector) {
     MESAS("Mesas", Icons.Filled.GridView),
     PEDIDOS("Pedidos", Icons.Filled.ReceiptLong),
-    CARDAPIO("Cardápio", Icons.AutoMirrored.Filled.MenuBook),
     CONTA("Conta", Icons.Filled.Person),
 }
 
@@ -518,11 +516,6 @@ private fun HomeScreen(
                 Tab.PEDIDOS -> OrdersTab(pal, tables, orders) { ord ->
                     tables.firstOrNull { it.id == ord.tableId }?.let { selectedTable = it }
                 }
-                Tab.CARDAPIO -> MenuTab(pal, menu) {
-                    scope.launch(Dispatchers.IO) {
-                        try { menu = api.fetchMenu(profile.restaurantId) } catch (e: Exception) { }
-                    }
-                }
                 Tab.CONTA -> AccountTab(pal, profile, themeMode, onTheme, soundOn, onSound, onLogout)
             }
         }
@@ -532,11 +525,11 @@ private fun HomeScreen(
 @Composable
 private fun Header(pal: Palette, profile: Profile, callCount: Int, onBell: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(32.dp).clip(RoundedCornerShape(10.dp))
+            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
                 .background(Brush.linearGradient(listOf(Red, Color(0xFF9F1239)))),
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Filled.RoomService, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
@@ -544,11 +537,12 @@ private fun Header(pal: Palette, profile: Profile, callCount: Int, onBell: () ->
         Column(Modifier.weight(1f)) {
             Text(
                 "Kdely Garçom", color = pal.text, fontWeight = FontWeight.Bold,
-                fontSize = 15.sp, maxLines = 1,
+                fontSize = 15.sp, lineHeight = 17.sp, maxLines = 1,
             )
             Text(
                 profile.restaurantName.ifBlank { "Restaurante" },
-                color = pal.muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                color = pal.muted, fontSize = 12.sp, lineHeight = 14.sp, maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
         Row(
@@ -607,7 +601,10 @@ private fun TablesTab(
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                Modifier.fillMaxWidth().height(28.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 Text(
                     "Olá, ${profile.fullName.substringBefore(" ")} 👋",
                     color = pal.text, fontSize = 20.sp, fontWeight = FontWeight.Bold,
@@ -620,50 +617,52 @@ private fun TablesTab(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            // Estatísticas uma vez só (sem repetir livres/ocupadas nos filtros).
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                StatCard(pal, Modifier.weight(1f), Green, "$livres", "Livres") { onFilter(TableFilter.LIVRES) }
-                StatCard(pal, Modifier.weight(1f), Red, "$ocupadas", "Ocupadas") { onFilter(TableFilter.OCUPADAS) }
+            // Estatísticas uma vez só: os cards de cima SÃO o filtro
+            // (sem a fileira de chips duplicada embaixo). Tocar de novo
+            // no card selecionado volta para Todas.
+            fun toggle(f: TableFilter) =
+                onFilter(if (filter == f) TableFilter.TODAS else f)
+            Row(
+                Modifier.fillMaxWidth().height(IntrinsicSize.Max),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                StatCard(
+                    pal, Modifier.weight(1f).fillMaxHeight(), Green, "$livres", "Livres",
+                    selected = filter == TableFilter.LIVRES,
+                ) { toggle(TableFilter.LIVRES) }
+                StatCard(
+                    pal, Modifier.weight(1f).fillMaxHeight(), Red, "$ocupadas", "Ocupadas",
+                    selected = filter == TableFilter.OCUPADAS,
+                ) { toggle(TableFilter.OCUPADAS) }
                 if (callsSupported) {
-                    StatCard(pal, Modifier.weight(1f), Amber, "$chamando", "Chamando") { onFilter(TableFilter.CHAMANDO) }
-                    StatCard(pal, Modifier.weight(1f), Blue, "$conta", "Conta") { onFilter(TableFilter.CONTA) }
+                    StatCard(
+                        pal, Modifier.weight(1f).fillMaxHeight(), Amber, "$chamando", "Chamando",
+                        selected = filter == TableFilter.CHAMANDO,
+                    ) { toggle(TableFilter.CHAMANDO) }
+                    StatCard(
+                        pal, Modifier.weight(1f).fillMaxHeight(), Blue, "$conta", "Conta",
+                        selected = filter == TableFilter.CONTA,
+                    ) { toggle(TableFilter.CONTA) }
                 } else {
                     StatCard(
-                        pal, Modifier.weight(1f), Amber,
+                        pal, Modifier.weight(1f).fillMaxHeight(), Amber,
                         money(orderByTable.values.sumOf { it.total }), "Em aberto",
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val filters = if (callsSupported) TableFilter.values().toList()
-                else listOf(TableFilter.TODAS, TableFilter.LIVRES, TableFilter.OCUPADAS)
-                items(filters) { f ->
-                    val selected = filter == f
-                    val dot = when (f) {
-                        TableFilter.LIVRES -> Green
-                        TableFilter.OCUPADAS -> Red
-                        TableFilter.CHAMANDO -> Amber
-                        TableFilter.CONTA -> Blue
-                        TableFilter.TODAS -> Color.White
-                    }
-                    Row(
-                        Modifier.clip(RoundedCornerShape(50))
-                            .background(if (selected) Red else pal.card)
-                            .border(1.dp, if (selected) Red else pal.border, RoundedCornerShape(50))
-                            .clickable { onFilter(f) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (f != TableFilter.TODAS) {
-                            Box(Modifier.size(8.dp).clip(CircleShape).background(dot))
-                            Spacer(Modifier.width(6.dp))
-                        }
-                        Text(
-                            f.label, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
-                            color = if (selected) Color.White else pal.text,
-                        )
-                    }
+            if (filter != TableFilter.TODAS) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    Modifier.clip(RoundedCornerShape(50))
+                        .background(Red)
+                        .clickable { onFilter(TableFilter.TODAS) }
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Mostrando: ${filter.label}  ✕  Todas",
+                        color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                    )
                 }
             }
             Spacer(Modifier.height(8.dp))
@@ -709,21 +708,30 @@ private fun TablesTab(
 @Composable
 private fun StatCard(
     pal: Palette, modifier: Modifier, color: Color, value: String, label: String,
+    selected: Boolean = false,
     onClick: (() -> Unit)? = null,
 ) {
     Card(
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = pal.card),
-        modifier = modifier.border(1.dp, pal.border, RoundedCornerShape(16.dp))
-            .then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
+        colors = CardDefaults.cardColors(
+            containerColor = if (selected) color.copy(alpha = 0.18f) else pal.card,
+        ),
+        modifier = modifier.border(
+            if (selected) 2.dp else 1.dp,
+            if (selected) color else pal.border,
+            RoundedCornerShape(16.dp),
+        ).then(if (onClick != null) Modifier.clickable { onClick() } else Modifier),
     ) {
-        Column(Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+        Column(Modifier.fillMaxHeight().padding(horizontal = 8.dp, vertical = 8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(8.dp).clip(CircleShape).background(color))
-                Spacer(Modifier.width(6.dp))
+                Box(Modifier.size(7.dp).clip(CircleShape).background(color))
+                Spacer(Modifier.width(4.dp))
                 Text(value, color = pal.text, fontSize = 17.sp, fontWeight = FontWeight.Bold, maxLines = 1)
             }
-            Text(label, color = pal.muted, fontSize = 12.sp)
+            Text(
+                label, color = pal.muted, fontSize = 10.sp, lineHeight = 12.sp,
+                maxLines = 1, softWrap = false,
+            )
         }
     }
 }
@@ -843,63 +851,6 @@ private fun OrdersTab(pal: Palette, tables: List<TableInfo>, orders: List<OpenOr
                         }
                     }
                 }
-            }
-        }
-    }
-}
-
-@Composable
-private fun MenuTab(pal: Palette, menu: MenuData?, onRefresh: () -> Unit) {
-    var query by remember { mutableStateOf("") }
-    var catId by remember { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Cardápio", color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-                Text("Produtos ativos do restaurante.", color = pal.muted, fontSize = 14.sp)
-            }
-            IconButton(onClick = onRefresh) { Icon(Icons.Filled.Refresh, "Atualizar", tint = pal.text) }
-        }
-        Spacer(Modifier.height(12.dp))
-        OutlinedTextField(
-            value = query, onValueChange = { query = it }, singleLine = true,
-            placeholder = { Text("Buscar produto…") },
-            leadingIcon = { Icon(Icons.Filled.Search, null) },
-            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
-        )
-        Spacer(Modifier.height(10.dp))
-        if (menu == null) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator(color = Red)
-            }
-            return@Column
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            item {
-                FilterChip(
-                    selected = catId == null, onClick = { catId = null },
-                    label = { Text("Todas") },
-                )
-            }
-            items(menu.categories) { c ->
-                FilterChip(
-                    selected = catId == c.id, onClick = { catId = c.id },
-                    label = { Text(c.name) },
-                )
-            }
-        }
-        Spacer(Modifier.height(10.dp))
-        val products = menu.products.filter { p ->
-            (catId == null || p.categoryId == catId) &&
-                (query.isBlank() || p.name.contains(query.trim(), ignoreCase = true))
-        }
-        if (products.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nenhum produto disponível.", color = pal.muted)
-            }
-        } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(products, key = { it.id }) { p -> ProductRow(pal, p, null, null, null) }
             }
         }
     }
@@ -1173,7 +1124,24 @@ private fun TableDetailScreen(
     }
 
     fun addLine(line: CartLine) {
-        cart = cart + line
+        // Mesmo produto/configuração soma na quantidade da linha que já
+        // existe (nada de um monte de linhas AGUA repetidas). A obs.
+        // digitada na linha vale para a quantidade toda dela; tamanho,
+        // meio a meio ou adicionais diferentes continuam linha separada.
+        val idx = cart.indexOfFirst { l ->
+            l.productId == line.productId &&
+                l.sizeLabel == line.sizeLabel &&
+                l.halfProductId == line.halfProductId &&
+                l.unitPrice == line.unitPrice &&
+                l.addons.map { it.addonId }.sorted() == line.addons.map { it.addonId }.sorted()
+        }
+        cart = if (idx >= 0) {
+            cart.mapIndexed { i, l ->
+                if (i == idx) l.copy(quantity = l.quantity + line.quantity) else l
+            }
+        } else {
+            cart + line
+        }
     }
 
     fun onProductTap(p: Product) {
@@ -1261,11 +1229,17 @@ private fun TableDetailScreen(
                                                 }
                                             }) { Icon(Icons.Filled.RemoveCircleOutline, "Menos", tint = pal.muted) }
                                             Text("${line.quantity}", color = pal.text, fontWeight = FontWeight.Bold)
-                                            IconButton(onClick = {
-                                                cart = cart.mapIndexed { idx, l ->
-                                                    if (idx == i) l.copy(quantity = l.quantity + 1) else l
-                                                }
-                                            }) { Icon(Icons.Filled.AddCircleOutline, "Mais", tint = Red) }
+                                            val prod = menu?.products?.firstOrNull { it.id == line.productId }
+                                            val inCart = cart.filter { it.productId == line.productId }
+                                                .sumOf { it.quantity }
+                                            IconButton(
+                                                onClick = {
+                                                    cart = cart.mapIndexed { idx, l ->
+                                                        if (idx == i) l.copy(quantity = l.quantity + 1) else l
+                                                    }
+                                                },
+                                                enabled = prod == null || !prod.trackStock || inCart < prod.stock,
+                                            ) { Icon(Icons.Filled.AddCircleOutline, "Mais", tint = Red) }
                                             OutlinedTextField(
                                                 value = line.note,
                                                 onValueChange = { v ->
