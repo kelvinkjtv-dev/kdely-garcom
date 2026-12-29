@@ -4,6 +4,8 @@ import android.Manifest
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.media.RingtoneManager
 import android.os.Build
@@ -139,7 +141,16 @@ private fun GarcomApp() {
     val pal = palette(dark)
     var profile by remember { mutableStateOf<Profile?>(null) }
     var booting by remember { mutableStateOf(api.session != null) }
+    var pendingUpdate by remember { mutableStateOf<AppUpdate?>(null) }
     val scope = rememberCoroutineScope()
+
+    // Atualização automática igual ao gestor/entregador: ao abrir, consulta
+    // application_releases (app_id kdely-garcom) e oferece baixar/instalar.
+    LaunchedEffect(Unit) {
+        try {
+            pendingUpdate = AppUpdateRepository().checkForUpdate(ctx)
+        } catch (e: Exception) { }
+    }
 
     LaunchedEffect(Unit) {
         if (api.session != null) {
@@ -156,6 +167,32 @@ private fun GarcomApp() {
     }
 
     MaterialTheme(colorScheme = if (dark) darkColorScheme(primary = Red) else lightColorScheme(primary = Red)) {
+        pendingUpdate?.let { update ->
+            AlertDialog(
+                onDismissRequest = { if (!update.mandatory) pendingUpdate = null },
+                title = { Text("Atualização disponível") },
+                text = {
+                    Text(
+                        "Versão ${update.versionName} do Kdely Garçom." +
+                            (update.notes?.let { "\n\n$it" } ?: "")
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl)))
+                            if (!update.mandatory) pendingUpdate = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = Red, contentColor = Color.White),
+                    ) { Text("Atualizar agora") }
+                },
+                dismissButton = {
+                    if (!update.mandatory) {
+                        TextButton(onClick = { pendingUpdate = null }) { Text("Depois") }
+                    }
+                },
+            )
+        }
         Surface(modifier = Modifier.fillMaxSize(), color = pal.bg) {
             when {
                 booting -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -323,9 +360,17 @@ private fun HomeScreen(
 
     suspend fun refresh(showError: Boolean = false) {
         try {
-            val (t, o, c) = withContext(Dispatchers.IO) {
-                Triple(api.tables(profile.restaurantId), api.openOrders(profile.restaurantId), api.tableCalls(profile.restaurantId))
+            // Mesas primeiro e isoladas: se pedidos/chamadas falharem, as
+            // mesas do painel continuam aparecendo (antes um erro nos
+            // pedidos zerava a tela inteira).
+            val t = withContext(Dispatchers.IO) { api.tables(profile.restaurantId) }
+            tables = t
+            val o = try {
+                withContext(Dispatchers.IO) { api.openOrders(profile.restaurantId) }
+            } catch (e: Exception) {
+                orders
             }
+            val c = withContext(Dispatchers.IO) { api.tableCalls(profile.restaurantId) }
             // Alerta sonoro: chamada nova do QR ou pedido novo de outra origem.
             val callIds = (c ?: emptyList()).map { it.id }.toSet()
             if (knownCallIds != null) {
@@ -346,7 +391,7 @@ private fun HomeScreen(
                 }
             }
             knownOrderIds = orderIds
-            tables = t; orders = o
+            orders = o
             callsSupported = c != null
             calls = c ?: emptyList()
             error = null
@@ -924,6 +969,8 @@ private fun AccountTab(
                 Switch(checked = soundOn, onCheckedChange = onSound)
             }
         }
+        Spacer(Modifier.height(16.dp))
+        UpdateCard(pal)
         Spacer(Modifier.height(20.dp))
         OutlinedButton(
             onClick = onLogout,
@@ -936,8 +983,57 @@ private fun AccountTab(
             Text("Sair da conta", fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(16.dp))
-        Text("Kdely Garçom • versão 0.1.0", color = pal.muted, fontSize = 12.sp)
+        Text("Kdely Garçom • versão ${BuildConfig.VERSION_NAME}", color = pal.muted, fontSize = 12.sp)
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+
+@Composable
+private fun UpdateCard(pal: Palette) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = pal.card),
+        modifier = Modifier.fillMaxWidth().border(1.dp, pal.border, RoundedCornerShape(20.dp)),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.SystemUpdate, null, tint = pal.text)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("Atualizações", color = pal.text, fontWeight = FontWeight.SemiBold)
+                Text(
+                    status ?: "Versão ${BuildConfig.VERSION_NAME} instalada",
+                    color = pal.muted, fontSize = 13.sp,
+                )
+            }
+            TextButton(
+                enabled = !checking,
+                onClick = {
+                    checking = true
+                    scope.launch {
+                        try {
+                            val update = AppUpdateRepository().checkForUpdate(ctx)
+                            if (update == null) {
+                                status = "Você já está na versão mais recente."
+                            } else {
+                                status = "Baixando a versão ${update.versionName}…"
+                                ctx.startActivity(
+                                    Intent(Intent.ACTION_VIEW, Uri.parse(update.downloadUrl))
+                                )
+                            }
+                        } catch (e: Exception) {
+                            status = e.message ?: "Não foi possível verificar atualizações."
+                        } finally {
+                            checking = false
+                        }
+                    }
+                },
+            ) { Text(if (checking) "Verificando…" else "Verificar") }
+        }
     }
 }
 
