@@ -1,9 +1,52 @@
+import java.util.Base64
 import java.util.Properties
+import org.gradle.api.DefaultTask
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.InputFile
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.TaskAction
 
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
+}
+
+
+// Logo verde aprovada do Garçom (ícone do app + tela de login).
+// A integração do GitHub usada para publicar só envia texto UTF-8, então a
+// imagem recortada (512x512, sem a margem branca) fica em
+// app/logo/kdely_garcom_logo.jpg.b64 e esta tarefa simples decodifica o
+// base64 para drawable-nodpi/kdely_garcom_logo.jpg na compilação.
+// Para trocar a logo no futuro, basta substituir o arquivo .b64.
+abstract class GenerateGarcomLogoTask : DefaultTask() {
+    @get:InputFile
+    abstract val source: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val target = outputDir.get().asFile.resolve("drawable-nodpi/kdely_garcom_logo.jpg")
+        target.parentFile.mkdirs()
+        val encoded = source.get().asFile.readText().replace("\\s".toRegex(), "")
+        target.writeBytes(Base64.getDecoder().decode(encoded))
+    }
+}
+
+val generateGarcomLogo = tasks.register<GenerateGarcomLogoTask>("generateGarcomLogo") {
+    source.set(layout.projectDirectory.file("logo/kdely_garcom_logo.jpg.b64"))
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(
+            generateGarcomLogo,
+            GenerateGarcomLogoTask::outputDir,
+        )
+    }
 }
 
 val localProperties = Properties()

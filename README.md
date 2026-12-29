@@ -42,3 +42,12 @@ No desenvolvimento local, os mesmos nomes vão em `local.properties`.
 
 O workflow **Testar APK do Garçom** compila o APK de teste em cada PR
 e publica como artifact `kdely-garcom-debug-apk`.
+
+## Logo
+
+Logo verde aprovada do Garçom no ícone do app e na tela de login. Como a
+publicação pelo GitHub aqui só envia texto, a imagem recortada (512x512,
+sem a margem branca) fica em `app/logo/kdely_garcom_logo.jpg.b64` e a
+tarefa `generateGarcomLogo` (em `app/build.gradle.kts`) decodifica o
+base64 para `drawable-nodpi/kdely_garcom_logo.jpg` na compilação. Para
+trocar a logo, substituir o arquivo `.b64`.

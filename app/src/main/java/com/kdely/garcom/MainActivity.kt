@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -235,17 +236,16 @@ private fun LoginScreen(pal: Palette, onLogin: (String, String, (String) -> Unit
             .padding(horizontal = 24.dp).imePadding(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Spacer(Modifier.height(72.dp))
-        Box(
-            Modifier.size(92.dp).clip(RoundedCornerShape(26.dp))
-                .background(Brush.linearGradient(listOf(Red, Color(0xFF9F1239)))),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Filled.RoomService, null, tint = Color.White, modifier = Modifier.size(48.dp))
-        }
-        Spacer(Modifier.height(20.dp))
-        Text("Kdely Garçom", color = pal.text, fontSize = 30.sp, fontWeight = FontWeight.Bold)
-        Text("Suas mesas, organizadas no salão", color = pal.muted, fontSize = 15.sp)
+        Spacer(Modifier.height(56.dp))
+        // Logo verde aprovada (mesma do ícone do app); o nome já vem na imagem.
+        Image(
+            painter = painterResource(R.drawable.kdely_garcom_logo),
+            contentDescription = "Kdely Garçom",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(148.dp).clip(RoundedCornerShape(34.dp)),
+        )
+        Spacer(Modifier.height(18.dp))
+        Text("Suas mesas, organizadas no salão", color = pal.muted, fontSize = 16.sp)
         Spacer(Modifier.height(32.dp))
         Card(
             shape = RoundedCornerShape(24.dp),
@@ -528,11 +528,12 @@ private fun Header(pal: Palette, profile: Profile, callCount: Int, onBell: () ->
         Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            Modifier.size(34.dp).clip(RoundedCornerShape(10.dp))
-                .background(Brush.linearGradient(listOf(Red, Color(0xFF9F1239)))),
-            contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Filled.RoomService, null, tint = Color.White, modifier = Modifier.size(18.dp)) }
+        Image(
+            painter = painterResource(R.drawable.kdely_garcom_logo),
+            contentDescription = "Kdely Garçom",
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)),
+        )
         Spacer(Modifier.width(8.dp))
         Column(Modifier.weight(1f)) {
             Text(
