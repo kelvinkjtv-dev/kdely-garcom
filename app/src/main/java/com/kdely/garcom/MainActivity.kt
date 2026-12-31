@@ -105,6 +105,15 @@ private fun elapsedLabel(iso: String): String {
     }
 }
 
+private fun clockLabel(iso: String): String = try {
+    val fmt = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss", Locale.US)
+    fmt.timeZone = TimeZone.getTimeZone("UTC")
+    val t = fmt.parse(iso.take(19)) ?: return ""
+    SimpleDateFormat("HH:mm", Locale("pt", "BR")).format(t)
+} catch (e: Exception) {
+    ""
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -326,6 +335,9 @@ private fun HomeScreen(
     var calls by remember { mutableStateOf<List<TableCall>>(emptyList()) }
     var callsSupported by remember { mutableStateOf(false) }
     var menu by remember { mutableStateOf<MenuData?>(null) }
+    var menuRefreshing by remember { mutableStateOf(false) }
+    var menuUpdatedAt by remember { mutableStateOf<Long?>(null) }
+    var detailInitialTab by remember { mutableStateOf(0) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var selectedTable by remember { mutableStateOf<TableInfo?>(null) }
@@ -405,16 +417,46 @@ private fun HomeScreen(
         }
     }
 
+    // Cardápio em tempo (quase) real: antes ele era buscado UMA vez ao
+    // abrir o app e nunca mais — produto novo/preço/estoque alterado no
+    // painel só aparecia fechando e abrindo o app (reclamação do cliente
+    // em 30/12). Agora busca de novo a cada 15s, ao entrar numa mesa e
+    // no botão manual. O cache em disco continua sendo só a primeira
+    // pintura instantânea. Trocar o `menu` não perde staging/busca/
+    // categoria: esse estado mora na tela da mesa, não no cardápio.
+    suspend fun refreshMenu() {
+        if (menuRefreshing) return
+        menuRefreshing = true
+        try {
+            val fresh = withContext(Dispatchers.IO) { api.fetchMenu(profile.restaurantId) }
+            if (fresh != menu) menu = fresh
+            menuUpdatedAt = System.currentTimeMillis()
+        } catch (e: Exception) {
+            // Sem rede: mantém o cardápio atual na tela e tenta no
+            // próximo ciclo; nunca apaga o que o garçom está vendo.
+        } finally {
+            menuRefreshing = false
+        }
+    }
+
     LaunchedEffect(Unit) {
         menu = withContext(Dispatchers.IO) { api.cachedMenu(profile.restaurantId) }
         refresh(showError = true)
-        launch(Dispatchers.IO) {
-            try { menu = api.fetchMenu(profile.restaurantId) } catch (e: Exception) { }
-        }
+        launch { refreshMenu() }
+        var cycle = 0
         while (true) {
             delay(5000)
             refresh()
+            cycle++
+            // Mesas/pedidos a cada 5s; cardápio a cada 3 ciclos (15s),
+            // em paralelo para uma busca lenta não atrasar as mesas.
+            if (cycle % 3 == 0) launch { refreshMenu() }
         }
+    }
+
+    // Entrar na aba Pedidos busca na hora, sem esperar o ciclo de 5s.
+    LaunchedEffect(tab) {
+        if (tab == Tab.PEDIDOS) refresh()
     }
 
     // Fotos dos produtos em segundo plano: quando o garçom abrir a mesa,
@@ -443,7 +485,10 @@ private fun HomeScreen(
             tables = tables, order = orderByTable[selectedTable!!.id],
             calls = callByTable[selectedTable!!.id] ?: emptyList(),
             menu = menu,
-            onMenuLoaded = { menu = it },
+            menuRefreshing = menuRefreshing,
+            menuUpdatedAt = menuUpdatedAt,
+            initialTab = detailInitialTab,
+            onRefreshMenu = { scope.launch { refreshMenu() } },
             onBack = { selectedTable = null; scope.launch { refresh() } },
             onChanged = { scope.launch { refresh() } },
             onSentToKitchen = {
@@ -512,9 +557,16 @@ private fun HomeScreen(
                 Tab.MESAS -> TablesTab(
                     pal, profile, tables, orderByTable, callByTable, callsSupported, loading,
                     filter = tableFilter, onFilter = { tableFilter = it },
-                ) { selectedTable = it }
-                Tab.PEDIDOS -> OrdersTab(pal, tables, orders) { ord ->
-                    tables.firstOrNull { it.id == ord.tableId }?.let { selectedTable = it }
+                ) { detailInitialTab = 0; selectedTable = it }
+                Tab.PEDIDOS -> OrdersTab(
+                    pal, tables, orders, calls,
+                    onRefresh = { scope.launch { refresh() } },
+                ) { ord ->
+                    // Tocar num pedido abre a mesa direto na Conta
+                    // (itens/total), não no Adicionar.
+                    tables.firstOrNull { it.id == ord.tableId }?.let {
+                        detailInitialTab = 1; selectedTable = it
+                    }
                 }
                 Tab.CONTA -> AccountTab(pal, profile, themeMode, onTheme, soundOn, onSound, onLogout)
             }
@@ -808,25 +860,71 @@ private fun TableCard(
 }
 
 @Composable
-private fun OrdersTab(pal: Palette, tables: List<TableInfo>, orders: List<OpenOrder>, onOrder: (OpenOrder) -> Unit) {
+private fun OrdersTab(
+    pal: Palette,
+    tables: List<TableInfo>,
+    orders: List<OpenOrder>,
+    calls: List<TableCall>,
+    onRefresh: () -> Unit,
+    onOrder: (OpenOrder) -> Unit,
+) {
+    val sorted = orders.sortedBy { it.createdAt }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-        Text("Pedidos em aberto", color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
-        Text("Contas abertas nas mesas agora.", color = pal.muted, fontSize = 14.sp)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Pedidos em aberto", color = pal.text, fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    if (orders.isEmpty()) "Nenhuma conta aberta agora."
+                    else "${orders.size} ${if (orders.size == 1) "pedido" else "pedidos"} • " +
+                        "${money(orders.sumOf { it.total })} em aberto • mais antigo primeiro",
+                    color = pal.muted, fontSize = 14.sp,
+                )
+            }
+            IconButton(onClick = onRefresh) {
+                Icon(Icons.Filled.Refresh, "Atualizar pedidos", tint = pal.muted)
+            }
+        }
         Spacer(Modifier.height(14.dp))
         if (orders.isEmpty()) {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text("Nenhum pedido em aberto.", color = pal.muted)
+            Column(
+                Modifier.fillMaxSize(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Icon(
+                    Icons.Filled.ReceiptLong, null, tint = pal.muted,
+                    modifier = Modifier.size(52.dp),
+                )
+                Spacer(Modifier.height(12.dp))
+                Text("Nenhum pedido em aberto.", color = pal.text, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Quando uma mesa pedir, o pedido aparece aqui sozinho.",
+                    color = pal.muted, fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(14.dp))
+                OutlinedButton(onClick = onRefresh, shape = RoundedCornerShape(14.dp)) {
+                    Icon(Icons.Filled.Refresh, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Atualizar")
+                }
             }
         } else {
-            LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(orders.sortedBy { it.createdAt }, key = { it.id }) { ord ->
-                    val mesa = tables.firstOrNull { it.id == ord.tableId }?.number
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(bottom = 16.dp),
+            ) {
+                items(sorted, key = { it.id }) { ord ->
+                    val mesa = tables.firstOrNull { it.id == ord.tableId }
+                    val call = calls.firstOrNull { it.tableId == ord.tableId }
                     Card(
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = pal.card),
                         modifier = Modifier.fillMaxWidth()
                             .border(1.dp, pal.border, RoundedCornerShape(18.dp))
-                            .clickable { onOrder(ord) },
+                            .then(
+                                if (mesa != null) Modifier.clickable { onOrder(ord) }
+                                else Modifier
+                            ),
                     ) {
                         Row(
                             Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically,
@@ -838,17 +936,48 @@ private fun OrdersTab(pal: Palette, tables: List<TableInfo>, orders: List<OpenOr
                             ) { Icon(Icons.Filled.ReceiptLong, null, tint = Red) }
                             Spacer(Modifier.width(12.dp))
                             Column(Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        if (mesa != null) "Mesa ${mesa.number}" else "Pedido sem mesa",
+                                        color = pal.text, fontWeight = FontWeight.Bold, fontSize = 16.sp,
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    val (chipText, chipColor) = when {
+                                        call?.type == "conta" -> "Pediu a conta" to Blue
+                                        call != null -> "Chamando" to Amber
+                                        else -> ord.status.replaceFirstChar { it.uppercase() } to Green
+                                    }
+                                    Text(
+                                        chipText, color = chipColor, fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.clip(RoundedCornerShape(999.dp))
+                                            .background(chipColor.copy(alpha = 0.15f))
+                                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                                    )
+                                }
                                 Text(
-                                    if (mesa != null) "Mesa $mesa" else "Pedido",
-                                    color = pal.text, fontWeight = FontWeight.Bold, fontSize = 16.sp,
-                                )
-                                Text(
-                                    "${elapsedLabel(ord.createdAt)} • ${ord.items} itens" +
+                                    "aberto às ${clockLabel(ord.createdAt)} • " +
+                                        "${elapsedLabel(ord.createdAt)} • ${ord.items} " +
+                                        (if (ord.items == 1) "item" else "itens") +
                                         (ord.waiter?.let { " • $it" } ?: ""),
                                     color = pal.muted, fontSize = 13.sp,
                                 )
+                                if (mesa != null) {
+                                    Text(
+                                        "Toque para ver a conta da mesa",
+                                        color = pal.muted, fontSize = 12.sp,
+                                    )
+                                }
                             }
-                            Text(money(ord.total), color = pal.text, fontWeight = FontWeight.Bold)
+                            Column(horizontalAlignment = Alignment.End) {
+                                Text(money(ord.total), color = pal.text, fontWeight = FontWeight.Bold)
+                                if (mesa != null) {
+                                    Icon(
+                                        Icons.Filled.ChevronRight, "Abrir conta da mesa",
+                                        tint = pal.muted, modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1085,14 +1214,17 @@ private fun TableDetailScreen(
     order: OpenOrder?,
     calls: List<TableCall>,
     menu: MenuData?,
-    onMenuLoaded: (MenuData) -> Unit,
+    menuRefreshing: Boolean,
+    menuUpdatedAt: Long?,
+    initialTab: Int,
+    onRefreshMenu: () -> Unit,
     onBack: () -> Unit,
     onChanged: () -> Unit,
     onSentToKitchen: () -> Unit,
     onCallsAcked: (Set<String>) -> Unit,
 ) {
     val scope = rememberCoroutineScope()
-    var tab by remember { mutableStateOf(0) }
+    var tab by remember(table.id) { mutableStateOf(initialTab) }
     var cart by remember { mutableStateOf<List<CartLine>>(emptyList()) }
     var bill by remember { mutableStateOf<List<BillItem>>(emptyList()) }
     var busy by remember { mutableStateOf(false) }
@@ -1105,22 +1237,40 @@ private fun TableDetailScreen(
     var catId by remember { mutableStateOf<String?>(null) }
 
     suspend fun loadBill() {
-        bill = if (order == null) emptyList()
-        else try {
-            withContext(Dispatchers.IO) { api.billItems(order.id) }
+        if (order == null) {
+            bill = emptyList()
+            return
+        }
+        try {
+            bill = withContext(Dispatchers.IO) { api.billItems(order.id) }
         } catch (e: Exception) {
-            emptyList()
+            // Erro de rede não apaga a conta que já está na tela.
         }
     }
 
+    // Entrar na mesa sempre revalida o cardápio (antes só buscava se
+    // estivesse vazio, então produto alterado no painel nunca entrava)
+    // e a conta se atualiza sozinha enquanto a mesa está aberta.
     LaunchedEffect(table.id) {
-        loadBill()
-        if (menu == null) {
-            try {
-                onMenuLoaded(withContext(Dispatchers.IO) { api.fetchMenu(profile.restaurantId) })
-            } catch (e: Exception) {
-                message = e.message; isError = true
-            }
+        onRefreshMenu()
+        while (true) {
+            loadBill()
+            delay(10000)
+        }
+    }
+    LaunchedEffect(order?.id, order?.items, order?.total) {
+        if (order != null) loadBill()
+    }
+
+    // Cardápio novo não pode quebrar o que o garçom está fazendo:
+    // categoria que sumiu volta para "Todas" e o diálogo de configurar
+    // passa a usar o produto atualizado (ou fecha se ele saiu).
+    LaunchedEffect(menu) {
+        if (catId != null && menu?.categories?.none { it.id == catId } == true) {
+            catId = null
+        }
+        configuring?.let { current ->
+            configuring = menu?.products?.firstOrNull { it.id == current.id }
         }
     }
 
@@ -1217,6 +1367,13 @@ private fun TableDetailScreen(
                                         }
                                         if (line.sizeLabel != null) {
                                             Text("Tamanho ${line.sizeLabel}", color = Red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+                                        if (menu != null && menu.products.none { it.id == line.productId }) {
+                                            Text(
+                                                "⚠ Saiu do cardápio — confira antes de enviar",
+                                                color = Red, fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                            )
                                         }
                                         line.addons.forEach { a ->
                                             Text("+ ${a.groupName}: ${a.name} • ${money(a.price)}", color = pal.muted, fontSize = 12.sp)
@@ -1358,12 +1515,39 @@ private fun TableDetailScreen(
             when (tab) {
                 0 -> {
                     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-                        OutlinedTextField(
-                            value = menuQuery, onValueChange = { menuQuery = it }, singleLine = true,
-                            placeholder = { Text("Buscar produto…") },
-                            leadingIcon = { Icon(Icons.Filled.Search, null) },
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 10.dp),
-                            shape = RoundedCornerShape(16.dp),
+                        Row(
+                            Modifier.fillMaxWidth().padding(top = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            OutlinedTextField(
+                                value = menuQuery, onValueChange = { menuQuery = it }, singleLine = true,
+                                placeholder = { Text("Buscar produto…") },
+                                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                                modifier = Modifier.weight(1f),
+                                shape = RoundedCornerShape(16.dp),
+                            )
+                            IconButton(onClick = onRefreshMenu, enabled = !menuRefreshing) {
+                                if (menuRefreshing) {
+                                    CircularProgressIndicator(
+                                        color = Red, modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.dp,
+                                    )
+                                } else {
+                                    Icon(Icons.Filled.Refresh, "Atualizar cardápio", tint = pal.muted)
+                                }
+                            }
+                        }
+                        Text(
+                            if (menuUpdatedAt != null) {
+                                "Cardápio atualizado às " +
+                                    SimpleDateFormat("HH:mm:ss", Locale("pt", "BR"))
+                                        .format(Date(menuUpdatedAt)) +
+                                    " • atualiza sozinho a cada 15s"
+                            } else {
+                                "Atualizando cardápio…"
+                            },
+                            color = pal.muted, fontSize = 12.sp,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 10.dp),
                         )
                         if (menu == null) {
                             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
