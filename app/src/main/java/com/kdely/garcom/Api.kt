@@ -46,6 +46,7 @@ data class OpenOrder(
     val total: Double,
     val waiter: String?,
     val openedBy: String?,
+    val status: String = "aberto",
 )
 
 data class TableCall(val id: String, val tableId: String, val type: String, val createdAt: String)
@@ -337,7 +338,7 @@ class Api(private val ctx: Context) {
         // não aceita embed profiles:opened_by — era o erro "Could not find a
         // relationship between 'orders' and 'opened_by'" que zerava as mesas.
         // Busca os pedidos sem embed e resolve o nome do garçom à parte.
-        val select = "id,table_id,created_at,opened_by,order_items(quantity,unit_price)"
+        val select = "id,table_id,created_at,opened_by,status,order_items(quantity,unit_price)"
         val arr = get(
             "/rest/v1/orders?select=${enc(select)}&restaurant_id=eq.${enc(restaurantId)}" +
                 "&status=eq.aberto&archived_at=is.null"
@@ -362,6 +363,7 @@ class Api(private val ctx: Context) {
                 total = total,
                 waiter = waiter,
                 openedBy = o.optString("opened_by").takeIf { v -> v.isNotBlank() && v != "null" },
+                status = o.optString("status").ifBlank { "aberto" },
             )
         }
     }
@@ -472,11 +474,18 @@ class Api(private val ctx: Context) {
                 .put("products", productsF.get()).put("categories", categoriesF.get())
                 .put("groups", groupsF.get()).put("addons", addonsF.get()).put("links", linksF.get())
             try {
+                // O cache em disco é só a primeira pintura instantânea;
+                // quem manda é esta busca. Só regrava se mudou algo
+                // (produto/preço/estoque/categoria), para o poll de 15s
+                // não ficar escrevendo o mesmo arquivo o dia todo.
+                val rawText = raw.toString()
                 val target = menuCacheFile(restaurantId)
-                val tmp = File(ctx.filesDir, target.name + ".tmp")
-                tmp.writeText(raw.toString())
-                if (!tmp.renameTo(target)) {
-                    target.writeText(raw.toString()); tmp.delete()
+                if (!target.exists() || target.readText() != rawText) {
+                    val tmp = File(ctx.filesDir, target.name + ".tmp")
+                    tmp.writeText(rawText)
+                    if (!tmp.renameTo(target)) {
+                        target.writeText(rawText); tmp.delete()
+                    }
                 }
             } catch (e: Exception) { }
             return parseMenu(raw)
